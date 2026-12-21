@@ -1,0 +1,76 @@
+---
+- name: Setup SSH, TUN and Underlay Routes for Kubernetes Nodes
+  hosts: all
+  gather_facts: no
+
+  tasks:
+    - name: Ensure PermitTunnel is set to yes in sshd_config
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?\s*PermitTunnel\b'
+        line: 'PermitTunnel yes'
+        state: present
+        validate: /usr/sbin/sshd -t -f %s
+      notify: Restart SSHD
+
+    - name: Flush handlers to restart SSH immediately
+      ansible.builtin.meta: flush_handlers
+
+    - name: Create tun0 interface
+      ansible.builtin.shell: ip tuntap add dev tun0 mode tun 2>/dev/null || true
+      changed_when: false 
+
+    - name: Set IP address on tun0
+      ansible.builtin.command: ip addr replace 192.168.14.2/24 dev tun0
+      changed_when: false
+
+    - name: Set MTU 1380 and bring tun0 interface UP
+      ansible.builtin.command: ip link set tun0 mtu 1380 up
+      changed_when: false
+
+    - name: Add routes to all Kind nodes, tor-router and K8s CIDRs via tunnel
+      ansible.builtin.command: ip route replace {{ item }} via 192.168.14.1 dev tun0
+      loop:
+        - 192.168.20.0/24  # tor-router
+        - 192.168.11.0/24  # votun-control-plane (K8s API)
+        - 192.168.12.0/24  # votun-worker
+        - 192.168.13.0/24  # votun-worker2
+        - 10.0.0.0/16      # PodCIDR 
+        - 10.96.0.0/12     # Service CIDR 
+        - 172.23.0.0/16    # Docker/Kind subnet
+      changed_when: false
+
+    - name: Configure sysctl parameters (IP forwarding, BBR & Buffer Symmetry)
+      ansible.posix.sysctl:
+        name: "{{ item.name }}"
+        value: "{{ item.value }}"
+        state: present
+        sysctl_set: yes
+        reload: yes
+      loop:
+        - { name: 'net.ipv4.ip_forward', value: '1' }
+        - { name: 'net.core.default_qdisc', value: 'fq' }
+        - { name: 'net.ipv4.tcp_congestion_control', value: 'bbr' }
+        - { name: 'net.ipv4.tcp_slow_start_after_idle', value: '0' }
+        - { name: 'net.core.rmem_max', value: '16777216' }
+        - { name: 'net.core.wmem_max', value: '16777216' }
+        - { name: 'net.ipv4.tcp_rmem', value: '4096 87380 16777216' }
+        - { name: 'net.ipv4.tcp_wmem', value: '4096 65536 16777216' }
+        - { name: 'net.ipv4.conf.all.rp_filter', value: '2' }
+        - { name: 'net.ipv4.conf.default.rp_filter', value: '2' }
+        - { name: 'net.ipv4.conf.tun0.rp_filter', value: '2' }
+        - { name: 'net.ipv4.tcp_mtu_probing', value: '1' }
+
+    - name: Ensure TCP MSS clamping is enabled for routed traffic
+      ansible.builtin.shell: >
+        iptables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null ||
+        iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu;
+        # iptables -t mangle -C POSTROUTING -p tcp --tcp-flags SYN,RST SYN -o tun0 -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null ||
+        # iptables -t mangle -A POSTROUTING -p tcp --tcp-flags SYN,RST SYN -o tun0 -j TCPMSS --clamp-mss-to-pmtu
+      changed_when: false
+
+  handlers:
+    - name: Restart SSHD
+      ansible.builtin.service:
+        name: sshd
+        state: reloaded

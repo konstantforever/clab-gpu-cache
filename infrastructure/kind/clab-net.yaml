@@ -1,0 +1,87 @@
+name: bgp-frr
+
+topology:
+  nodes:
+    tor-router:
+      kind: frr
+      image: quay.io/frrouting/frr:containerlab-10.7.1
+      startup-config: router-adv.conf
+      daemons:
+        - bgpd
+
+    vpn-gateway:
+      kind: frr
+      image: quay.io/frrouting/frr:containerlab-10.7.1
+      startup-config: vpn-gateway-adv.conf
+      daemons:
+        - bgpd
+      env:
+        VPN_USER: "${VPN_USER}"
+        VPN_IP: "${VPN_IP}"
+        VPN_PORT: "${VPN_PORT}"
+      binds:
+        - ./nowg/sshtun:/root/.ssh/soctl:ro
+        - ./ansible:/ansible:ro
+      exec:
+        - ip route replace default via 172.20.20.1 dev eth0
+        - apk add --no-cache iptables autossh openssh-client ansible
+        # - ip route del default via 172.20.20.1 dev eth0
+        # - ip link set eth1 mtu 9000 up
+        - sh -c "cp /root/.ssh/soctl /root/id_rsa && chmod 600 /root/id_rsa"
+        - sh -c "[ -c /dev/net/tun ] || (mkdir -p /dev/net && mknod /dev/net/tun c 10 200)"
+        - sh -c "ip tuntap add dev tun0 mode tun 2>/dev/null || true"
+        - ip link set tun0 mtu 1380 up
+        - iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+        - iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE
+        - sh -c "autossh -M 0 -f -N \
+            -p ${VPN_PORT} \
+            -o ServerAliveInterval=10 \
+            -o ServerAliveCountMax=3 \
+            -o StrictHostKeyChecking=no \
+            -o Tunnel=point-to-point \
+            -w 0:0 \
+            -c aes128-gcm@openssh.com \
+            -o Compression=no \
+            -o IPQoS=throughput \
+            -o TCPKeepAlive=yes \
+            -i /root/id_rsa \
+            ${VPN_USER}@${VPN_IP}"
+
+    tun-control-plane:
+      kind: ext-container
+      exec:
+        # - ip link set eth0 mtu 9000 up
+        # - ip link set eth5 mtu 9000 up
+        - ip addr replace 192.168.11.2/24 dev eth5
+        - ip route replace default via 192.168.11.1 dev eth5
+        - sysctl -w net.ipv4.conf.all.rp_filter=2
+        - sysctl -w net.ipv4.conf.default.rp_filter=2
+        - sysctl -w net.ipv4.conf.eth5.rp_filter=2
+    tun-worker:
+      kind: ext-container
+      exec:
+        # - ip link set eth0 mtu 9000 up
+        # - ip link set eth5 mtu 9000 up
+        - ip addr replace 192.168.12.2/24 dev eth5
+        - ip route replace default via 192.168.12.1 dev eth5
+        - sysctl -w net.ipv4.conf.all.rp_filter=2
+        - sysctl -w net.ipv4.conf.default.rp_filter=2
+        - sysctl -w net.ipv4.conf.eth5.rp_filter=2
+
+    tun-worker2:
+      kind: ext-container
+      exec:
+        # - ip link set eth0 mtu 9000 up
+        # - ip link set eth5 mtu 9000 up
+        - ip addr replace 192.168.13.2/24 dev eth5
+        - ip route replace default via 192.168.13.1 dev eth5 
+        - sysctl -w net.ipv4.conf.all.rp_filter=2
+        - sysctl -w net.ipv4.conf.default.rp_filter=2
+        - sysctl -w net.ipv4.conf.eth5.rp_filter=2
+
+  links:
+    - endpoints: ["tor-router:eth1", "tun-control-plane:eth5"]
+    - endpoints: ["tor-router:eth2", "tun-worker:eth5"]
+    - endpoints: ["tor-router:eth3", "tun-worker2:eth5"]
+    # For ssh tunneling
+    - endpoints: ["tor-router:eth4", "vpn-gateway:eth1"]

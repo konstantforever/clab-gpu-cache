@@ -1,0 +1,97 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: registry
+  namespace: registryns
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: registry
+  template:
+    metadata:
+      labels:
+        app: registry
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: gpu
+                operator: In
+                values:
+                - "true"
+      enableServiceLinks: false
+      containers:
+      - name: registry
+        image: registry:3.1.2
+        ports:
+        - containerPort: 5000
+          hostPort: 5000
+        env:
+        - name: REGISTRY_STORAGE_S3_CHUNKSIZE
+          value: "104857600"
+        - name: REGISTRY_STORAGE_S3_MULTIPARTCOPYCHUNKSIZE
+          value: "104857600"
+        - name: REGISTRY_STORAGE_S3_MULTIPARTCOPYMAXCONCURRENCY
+          value: "10"
+        - name: REGISTRY_STORAGE_S3_MAXREQUESTSPERSECOND
+          value: "50"
+        - name: REGISTRY_STORAGE
+          value: "s3"
+        - name: REGISTRY_STORAGE_S3_REGION
+          value: "us-east-1"
+        - name: REGISTRY_STORAGE_S3_ENCRYPT
+          value: "false"
+        - name: REGISTRY_STORAGE_S3_SECURE
+          value: "true"
+        - name: REGISTRY_STORAGE_S3_V4AUTH
+          value: "true"
+        - name: REGISTRY_STORAGE_S3_FORCEPATHSTYLE
+          value: "true"
+        - name: REGISTRY_STORAGE_DELETE_ENABLED
+          value: "true"
+        - name: REGISTRY_STORAGE_S3_REGIONENDPOINT
+          valueFrom:
+            secretKeyRef:
+              name: registry-s3-secret
+              key: REGISTRY_STORAGE_S3_REGIONENDPOINT
+        - name: REGISTRY_STORAGE_S3_BUCKET
+          valueFrom:
+            secretKeyRef:
+              name: registry-s3-secret
+              key: REGISTRY_STORAGE_S3_BUCKET
+        - name: REGISTRY_STORAGE_S3_ACCESSKEY
+          valueFrom:
+            secretKeyRef:
+              name: registry-s3-secret
+              key: S3_ACCESS_KEY
+        - name: REGISTRY_STORAGE_S3_SECRETKEY
+          valueFrom:
+            secretKeyRef:
+              name: registry-s3-secret
+              key: S3_SECRET_KEY
+        volumeMounts:
+        - name: config-volume
+          mountPath: /etc/distribution/config.yml
+          subPath: config.yml
+      volumes:
+      - name: config-volume
+        configMap:
+          name: registry-config
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: registry
+  namespace: registryns
+spec:
+  internalTrafficPolicy: Local
+  selector:
+    app: registry
+  ports:
+  - port: 5000
+    targetPort: 5000

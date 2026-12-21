@@ -1,0 +1,23 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: qwen-via-kubeai-route
+  namespace: kubeai-operator
+spec:
+  parentRefs:
+  - name: my-gateway
+    namespace: default
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /openai/v1
+      headers:
+      - name: Authorization
+        value: "Bearer ooV3ucesh2au7gaeNg3faoqu7ehoomaadu9Apheec6ahsiar2veiw7weik7coh9sooz5otiCou"
+    backendRefs:
+    - group: ""
+      kind: Service
+      name: kubeai
+      namespace: kubeai-operator
+      port: 80

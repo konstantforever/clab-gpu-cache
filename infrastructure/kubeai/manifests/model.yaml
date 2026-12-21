@@ -1,0 +1,28 @@
+apiVersion: kubeai.org/v1
+kind: Model
+metadata:
+  name: qwen3-coder-30b-a3b
+  namespace: kubeai-operator
+spec:
+  features: [TextGeneration]
+  owner: qwen
+  url: "oci://registry.registryns.svc.cluster.local:5000/models/qwen3-coder-30b-a3b-instruct:ud-q4-k-xl?model=Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL.gguf"
+  engine: LlamaCpp
+  args:
+    - "-ngl"
+    - "99"
+    - "-c"
+    - "32768"
+    - "-fa"
+    - "on"
+    - "-ctk"
+    - "q8_0"
+    - "-ctv"
+    - "q8_0"
+    - "-np"
+    - "1"
+    - "--jinja"
+  resourceProfile: nvidia-gpu-t4i:1
+  minReplicas: 1
+
+  # resourceProfile: 'cpu:1'
