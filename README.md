@@ -78,7 +78,7 @@ To support our on-demand workflow and in-cluster model distribution, our local K
 
 **1. The Tailored KinD Topology Manifest**
 
-Here is our updated `infrastructure/kind/clab-kind.yaml`:
+Here is our updated `infrastructure/kind/kind-tun.yaml`:
 
 ```yaml
 kind: Cluster
@@ -116,7 +116,7 @@ nodes:
           register-with-taints: "monitoring=yestaint:NoSchedule"
 ```
 
-👉 View manifest: [infrastructure/kind/clab-kind.yaml](https://github.com/konstantforever/clab-gpu-cache/blob/main/infrastructure/kind/clab-kind.yaml)
+👉 View manifest: [infrastructure/kind/kind-tun.yaml](https://github.com/konstantforever/clab-gpu-cache/blob/main/infrastructure/kind/kind-tun.yaml)
 
 **2. Why These Specific Patches Matter:**
 
