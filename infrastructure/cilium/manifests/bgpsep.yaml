@@ -1,0 +1,103 @@
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPAdvertisement
+metadata:
+  name: bgp-advertisements
+  labels:
+    advertise: "pod-cidr"
+spec:
+  advertisements:
+    - advertisementType: "PodCIDR"
+
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPPeerConfig
+metadata:
+  name: frr-peer-config
+spec:
+  timers:
+    holdTimeSeconds: 9 # 90
+    keepAliveTimeSeconds: 3 # 30
+  ebgpMultihop: 1
+  families:
+    - afi: ipv4
+      safi: unicast
+      advertisements:
+        matchLabels:
+          advertise: "pod-cidr"
+
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPClusterConfig
+metadata:
+  name: cilium-bgp-cp
+spec:
+  nodeSelector:
+    matchLabels:
+      kubernetes.io/hostname: tun-control-plane
+  bgpInstances:
+    - name: "instance-65001"
+      localASN: 65001
+      peers:
+        - name: "tor-cp"
+          peerAddress: "192.168.11.1"
+          peerASN: 65000
+          peerConfigRef:
+            name: "frr-peer-config"
+
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPClusterConfig
+metadata:
+  name: cilium-bgp-worker
+spec:
+  nodeSelector:
+    matchLabels:
+      kubernetes.io/hostname: tun-worker
+  bgpInstances:
+    - name: "instance-65002"
+      localASN: 65002
+      peers:
+        - name: "tor-worker"
+          peerAddress: "192.168.12.1"
+          peerASN: 65000
+          peerConfigRef:
+            name: "frr-peer-config"
+
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPClusterConfig
+metadata:
+  name: cilium-bgp-worker2
+spec:
+  nodeSelector:
+    matchLabels:
+      kubernetes.io/hostname: tun-worker2
+  bgpInstances:
+    - name: "instance-65003"
+      localASN: 65003
+      peers:
+        - name: "tor-worker2"
+          peerAddress: "192.168.13.1"
+          peerASN: 65000
+          peerConfigRef:
+            name: "frr-peer-config"
+
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPClusterConfig
+metadata:
+  name: cilium-bgp-gpu
+spec:
+  nodeSelector:
+    matchLabels:
+      kubernetes.io/hostname: remote
+  bgpInstances:
+    - name: "instance-65004"
+      localASN: 65004
+      peers:
+        - name: "vpn-gw-remote"
+          peerAddress: "192.168.14.1"
+          peerASN: 65000
+          peerConfigRef:
+            name: "frr-peer-config"

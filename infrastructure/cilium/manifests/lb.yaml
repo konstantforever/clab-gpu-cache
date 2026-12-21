@@ -1,0 +1,7 @@
+apiVersion: cilium.io/v2
+kind: CiliumLoadBalancerIPPool
+metadata:
+  name: remote-node-lb-pool
+spec:
+  blocks:
+    - cidr: 4.3.2.1/32

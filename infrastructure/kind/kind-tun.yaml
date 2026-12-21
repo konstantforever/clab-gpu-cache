@@ -1,0 +1,33 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4 
+networking:
+  disableDefaultCNI: true
+  kubeProxyMode: "none"
+
+kubeadmConfigPatches:
+  - |
+    kind: ClusterConfiguration
+    apiServer:
+      certSANs:
+        - "192.168.11.2"
+        - "192.168.14.1"
+        - "192.168.14.2"
+
+containerdConfigPatches:
+- |-
+  [plugins."io.containerd.grpc.v1.cri".registry.mirrors."registry-local.registryns.svc.cluster.local:5000"]
+    endpoint = ["http://10.96.100.100:5000"]
+
+nodes:
+- role: control-plane
+
+- role: worker
+
+- role: worker
+  kubeadmConfigPatches:
+    - |
+      kind: JoinConfiguration
+      nodeRegistration:
+        kubeletExtraArgs:
+          node-labels: "monitoring=yesnaff"
+          register-with-taints: "monitoring=yestaint:NoSchedule"

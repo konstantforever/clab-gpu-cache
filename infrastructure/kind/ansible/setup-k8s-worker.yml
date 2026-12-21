@@ -1,0 +1,289 @@
+---
+- name: Setup Kubernetes GPU Worker Node
+  hosts: all
+  become: true
+  vars:
+    # Mandatory arguments from CLI (-e "token=... hash=...")
+    kubeadm_token: "{{ token | mandatory('Missing required argument: token') }}"
+    kubeadm_ca_hash: "{{ hash | mandatory('Missing required argument: hash') }}"
+
+    # Internal worker vars (prevents template recursion while allowing -e "node_ip=..." / -e "node_name=...")
+    worker_ip: "{{ node_ip | default(inventory_hostname) }}"
+    worker_name: "{{ node_name | default('remote') }}"
+
+    # Cluster configuration
+    control_plane_ip: "{{ cp_ip | default('192.168.11.2') }}"
+    k8s_version: "{{ k8s_ver | default('v1.37') }}"
+    control_plane_hosts:
+      - "voicetunnel-control-plane"
+      - "tun-control-plane"
+
+    # Fallback registry (registry-local NodePort on control-plane)
+    registry_ip: "{{ reg_ip | default(control_plane_ip) }}"
+    registry_port: "{{ reg_port | default('30500') }}"
+
+    enable_gpu: "{{ gpu | default(true) | bool }}"
+
+    non_root_user: "{{ regular_user | default('appuser') }}"
+    non_root_uid: "{{ regular_uid | default(1011) }}"
+
+  tasks:
+    # -------------------------------------------------------------------------
+    # 0. Non-Root User Configuration
+    # -------------------------------------------------------------------------
+    - name: Ensure non-root group exists
+      ansible.builtin.group:
+        name: "{{ non_root_user }}"
+        gid: "{{ non_root_uid }}"
+        state: present
+
+    - name: Create non-root user without administrative privileges
+      ansible.builtin.user:
+        name: "{{ non_root_user }}"
+        uid: "{{ non_root_uid }}"
+        group: "{{ non_root_user }}"
+        shell: /bin/bash
+        create_home: true
+        state: present
+
+    # -------------------------------------------------------------------------
+    # 1. Swap Configuration
+    # -------------------------------------------------------------------------
+    - name: Disable swap immediately (runtime)
+      ansible.builtin.command: swapoff -a
+      changed_when: false
+
+    - name: Disable swap permanently in /etc/fstab
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^(\s*)([^#\n]+\s+swap\s+.*)$'
+        replace: '# \2'
+
+    # -------------------------------------------------------------------------
+    # 2. Kernel Modules and Sysctl (Networking)
+    # -------------------------------------------------------------------------
+    - name: Persist required Kubernetes kernel modules
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/k8s.conf
+        content: |
+          overlay
+          br_netfilter
+        mode: '0644'
+
+    - name: Load kernel modules
+      ansible.builtin.command: "modprobe {{ item }}"
+      loop:
+        - overlay
+        - br_netfilter
+      changed_when: false
+
+    - name: Configure sysctl parameters for Kubernetes networking
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-k8s-network.conf
+        content: |
+          net.bridge.bridge-nf-call-iptables = 1
+          net.ipv4.ip_forward = 1
+        mode: '0644'
+      notify: Apply sysctl
+
+    # -------------------------------------------------------------------------
+    # 3. Host DNS Cleanup & Control Plane Host Mappings
+    # -------------------------------------------------------------------------
+    - name: Remove legacy CoreDNS drop-in from systemd-resolved if present
+      ansible.builtin.file:
+        path: /etc/systemd/resolved.conf.d/k8s-dns.conf
+        state: absent
+      notify: Restart systemd-resolved
+
+    - name: Add Control Plane host mappings to /etc/hosts
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        line: "{{ control_plane_ip }} {{ item }}"
+        state: present
+      loop: "{{ control_plane_hosts }}"
+
+    - name: Flush handlers to apply sysctl and systemd-resolved immediately
+      ansible.builtin.meta: flush_handlers
+
+    # -------------------------------------------------------------------------
+    # 4. Base Packages
+    # -------------------------------------------------------------------------
+    - name: Install prerequisite packages, network tools, and containerd
+      ansible.builtin.apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gpg
+          - conntrack
+          - socat
+          - iptables
+          - containerd
+          - nvtop
+        state: present
+        update_cache: true
+
+    # -------------------------------------------------------------------------
+    # 5. Containerd Base Configuration (supports containerd 1.x & 2.x)
+    # -------------------------------------------------------------------------
+    - name: Create required directories for containerd, CDI, and certs.d
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - /etc/containerd
+        - /etc/cdi
+        - /etc/containerd/certs.d/registry.registryns.svc.cluster.local:5000
+
+    - name: Generate clean default containerd config
+      ansible.builtin.shell: containerd config default > /etc/containerd/config.toml
+
+    - name: Ensure CRI plugin is not disabled in containerd
+      ansible.builtin.replace:
+        path: /etc/containerd/config.toml
+        regexp: 'disabled_plugins\s*=\s*\[["'']cri["'']\]'
+        replace: '#disabled_plugins = ["cri"]'
+
+    - name: Enable certs.d config_path in containerd config
+      ansible.builtin.replace:
+        path: /etc/containerd/config.toml
+        regexp: '(\[plugins\.["'']io\.containerd\.(?:grpc\.v1\.cri|cri\.v1\.images)["'']\.registry\]\s*\n\s*config_path\s*=\s*)["''][^"'']*["'']'
+        replace: '\1"/etc/containerd/certs.d"'
+
+    # -------------------------------------------------------------------------
+    # Internal Registry Mirrors (certs.d)
+    # 1) Local GPU node registry (hostPort: 5000)
+    # 2) Fallback to registry-local on control-plane (NodePort: 30500)
+    # -------------------------------------------------------------------------
+    - name: Configure plain-http host entries for in-cluster private registry
+      ansible.builtin.copy:
+        dest: /etc/containerd/certs.d/registry.registryns.svc.cluster.local:5000/hosts.toml
+        content: |
+          server = "http://registry.registryns.svc.cluster.local:5000"
+
+          [host."http://127.0.0.1:5000"]
+            capabilities = ["pull", "resolve"]
+
+          [host."http://{{ registry_ip }}:{{ registry_port }}"]
+            capabilities = ["pull", "resolve"]
+        mode: '0644'
+
+    # -------------------------------------------------------------------------
+    # 6. NVIDIA Container Toolkit & CDI
+    # -------------------------------------------------------------------------
+    - name: Configure NVIDIA GPU Stack
+      when: enable_gpu | bool
+      block:
+        - name: Ensure nvidia-container-toolkit is installed
+          ansible.builtin.apt:
+            name: nvidia-container-toolkit
+            state: present
+
+        - name: Configure NVIDIA runtime as default in containerd
+          ansible.builtin.command: >
+            nvidia-ctk runtime configure --runtime=containerd
+            --config=/etc/containerd/config.toml --set-as-default --cdi.enabled
+          changed_when: true
+
+        - name: Generate CDI specification for GPU devices
+          ansible.builtin.command: nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
+          args:
+            creates: /etc/cdi/nvidia.yaml
+
+    - name: Ensure SystemdCgroup is disabled in containerd config (matches kubelet cgroupfs)
+      ansible.builtin.replace:
+        path: /etc/containerd/config.toml
+        regexp: 'SystemdCgroup\s*=\s*true'
+        replace: 'SystemdCgroup = false'
+
+    - name: Configure registry config_path in containerd
+      ansible.builtin.replace:
+        path: /etc/containerd/config.toml
+        regexp: '(\[plugins\.["'']io\.containerd\.(?:grpc\.v1\.cri|cri\.v1\.images)["'']\.registry\]\s*\n\s*config_path\s*=\s*)["''][^"'']*["'']'
+        replace: '\1"/etc/containerd/certs.d"'
+
+    - name: Restart and enable containerd
+      ansible.builtin.systemd:
+        name: containerd
+        state: restarted
+        enabled: true
+
+    # -------------------------------------------------------------------------
+    # 7. Kubernetes Installation (kubelet, kubeadm)
+    # -------------------------------------------------------------------------
+    - name: Create directory for APT keyrings
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+
+    - name: Download Kubernetes Release repository key
+      ansible.builtin.get_url:
+        url: "https://pkgs.k8s.io/core:/stable:/{{ k8s_version }}/deb/Release.key"
+        dest: /tmp/k8s-release.key
+        mode: '0644'
+
+    - name: Dearmor Kubernetes APT key
+      ansible.builtin.command: >
+        gpg --dearmor --yes -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg /tmp/k8s-release.key
+      changed_when: false
+
+    - name: Add Kubernetes APT repository
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/{{ k8s_version }}/deb/ /"
+        state: present
+        filename: kubernetes
+
+    - name: Install kubeadm and kubelet
+      ansible.builtin.apt:
+        name:
+          - kubelet
+          - kubeadm
+        state: present
+        update_cache: true
+
+    - name: Set custom KUBELET_EXTRA_ARGS (with UserNamespacesSupport)
+      ansible.builtin.copy:
+        dest: /etc/default/kubelet
+        content: 'KUBELET_EXTRA_ARGS="--node-ip={{ ansible_facts[''tun0''][''ipv4''][''address''] }} --cgroup-root=/ --feature-gates=UserNamespacesSupport=true"'
+        mode: '0644'
+      notify: Restart kubelet
+
+    - name: Flush handlers to restart kubelet with new KUBELET_EXTRA_ARGS
+      ansible.builtin.meta: flush_handlers
+
+    # -------------------------------------------------------------------------
+    # 8. Cluster Join (kubeadm join)
+    # -------------------------------------------------------------------------
+    - name: Check if node is already joined to the cluster
+      ansible.builtin.stat:
+        path: /etc/kubernetes/kubelet.conf
+      register: kubelet_conf
+
+    - name: Join the Kubernetes cluster
+      ansible.builtin.command: >
+        kubeadm join {{ control_plane_ip }}:6443
+        --token {{ kubeadm_token }}
+        --discovery-token-ca-cert-hash {{ kubeadm_ca_hash }}
+        --node-name {{ worker_name }}
+        --ignore-preflight-errors=SystemVerification
+      when: not kubelet_conf.stat.exists
+
+  # ---------------------------------------------------------------------------
+  # Handlers
+  # ---------------------------------------------------------------------------
+  handlers:
+    - name: Apply sysctl
+      ansible.builtin.command: sysctl --system
+
+    - name: Restart systemd-resolved
+      ansible.builtin.systemd:
+        name: systemd-resolved
+        state: restarted
+
+    - name: Restart kubelet
+      ansible.builtin.systemd:
+        name: kubelet
+        state: restarted
+        daemon_reload: true

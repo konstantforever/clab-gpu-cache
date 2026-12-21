@@ -1,0 +1,26 @@
+k8sServiceHost: "192.168.11.2" # "tun-control-plane"
+k8sServicePort: "6443"
+kubeProxyReplacement: "true"
+
+routingMode: "native"
+tunnelProtocol: ""
+ipv4NativeRoutingCIDR: "10.0.0.0/16"
+autoDirectNodeRoutes: false
+
+devices: "tun0,enp+,eth+"
+bgpControlPlane:
+  enabled: true
+
+bpf:
+  masquerade: true
+
+enableIPv4Masquerade: true
+
+mtu: 9000 # 1300
+gatewayAPI:
+  enabled: true
+
+l2announcements:
+  enabled: false
+hubble:
+  enabled: false

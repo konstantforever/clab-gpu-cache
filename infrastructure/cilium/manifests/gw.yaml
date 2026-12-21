@@ -1,0 +1,21 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: my-gateway
+  namespace: default
+  annotations:
+    io.cilium/lb-ipam-pool: remote-node-lb-pool
+    io.cilium/service-external-traffic-policy: Local
+spec:
+  gatewayClassName: cilium
+  listeners:
+  - name: https-my
+    protocol: HTTPS
+    port: 8443
+    tls:
+      mode: Terminate
+      certificateRefs:
+      - name: my-gateway-tls
+    allowedRoutes:
+      namespaces:
+        from: All

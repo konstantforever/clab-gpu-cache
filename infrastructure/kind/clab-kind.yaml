@@ -1,0 +1,8 @@
+name: bgp-kind
+
+topology:
+  nodes:
+    tun:
+      kind: k8s-kind
+      startup-config: kind-tun.yaml
+      wait: 0s

@@ -32,3 +32,9 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+
+infrastructure/kind/nowg
+tls
+infrastructure/kind/clab-bgp-frr
+infrastructure/kind/clab-bgp-kind
